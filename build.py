@@ -7,6 +7,14 @@ assets/posters/<key>.jpg (кадр из Zoom). Числа-статистика �
 Блоки «Как проверить академию» и FAQ «Отзывы и результаты» — из data/faq.json
 (29.09.2026, этап 7 SERM: LLM-readiness), они же дают FAQPage в JSON-LD.
 
+Персональные страницы отзывов (08.12.2026): /reviews/level-1/<ключ>/ — по одной на каждую
+публичную карточку (hold и SKIP страниц не получают). Это копия главной, где hero заменён
+блоком «один человек»: плеер Kinescope, цитата, кнопки на /icf-level-1/ и в Telegram, ниже
+вся стена. Свои title/og (превью в Telegram с лицом: assets/og/<ключ>.jpg, делает
+build_og.py), noindex,follow + canonical на главную, в sitemap не идут. Собираются только
+в режиме --media kinescope; папки людей, ушедших со стены, сборка удаляет сама.
+В зеркало deploy/reviews/level-1/ копировать вместе с index.html: папки p*_*/ и assets/og/.
+
 Запуск:  python3 build.py [--media local|kinescope]
   local     — data-video = media/pN/<file>.mp4 (локальный превью)
   kinescope — embed-ссылки из data/kinescope.json (после заливки видео)
@@ -360,6 +368,168 @@ def replace_block(src, start, end, content):
     return pattern.sub(lambda m: start + "\n" + content + "\n    " + end, src)
 
 
+# ---------- персональные страницы отзывов: /reviews/level-1/<ключ>/ ----------
+PROGRAM = "Магия и наука коучинга"   # имя программы; аккредитация — только описанием рядом (ICF-нейминг)
+# та же строка, что в hero главной; на мобильном делится на две строки без висящей точки
+LEVEL_LINE = ('<span>Аккредитация ICF, Level 1</span><span class="lv-sep"> · </span>'
+              '<span>программа «Магия и наука коучинга»</span>')
+LANDING_URL = "https://iakuban.com/icf-level-1/"
+DEEP_DIR_RE = re.compile(r"^p\d+_\d+_[a-z0-9_]+$")
+
+DEEP_CSS = """
+/* ---------- персональная страница отзыва (build.py, deep_page) ---------- */
+.spot{background:linear-gradient(180deg,#F2F5FC 0%,#FFFFFF 100%);padding-top:calc(88px + clamp(20px,4vw,52px));padding-bottom:clamp(40px,6vw,72px)}
+.spot-in{display:grid;grid-template-columns:1.25fr 1fr;grid-template-areas:"video head" "video body";grid-template-rows:auto 1fr;column-gap:clamp(28px,4vw,52px);row-gap:22px}
+.spot-head{grid-area:head;align-self:end}
+.spot-video{grid-area:video;align-self:center}
+.spot-body{grid-area:body}
+.spot .eyebrow{font-size:14px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink2);margin-bottom:14px;font-weight:500}
+.spot h1{font-size:clamp(30px,3.4vw,46px);color:var(--ink);text-wrap:balance}
+.spot .level-line{display:inline-block;margin-top:14px;padding:7px 14px;border-radius:999px;background:rgba(61,61,240,.08);color:var(--accent);font-size:clamp(13px,1.4vw,15px);font-weight:500;line-height:1.4;text-wrap:balance}
+.spot-video iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:16px;background:#000;display:block;box-shadow:0 18px 48px rgba(20,24,60,.18)}
+.spot-quote{font-size:clamp(17px,1.7vw,20px);line-height:1.5;color:var(--ink)}
+.spot .cta-row{display:flex;gap:12px;flex-wrap:wrap;margin-top:24px}
+.spot .btn{font-size:17px;padding:16px 26px}
+.spot-more{margin-top:18px;font-size:15.5px}
+.spot-more a{color:var(--accent);font-weight:500;text-decoration:underline;text-underline-offset:3px}
+@media (max-width:960px){
+  .spot-in{grid-template-columns:1fr;grid-template-areas:"head" "video" "body";grid-template-rows:auto;row-gap:18px}
+  .spot-head{align-self:auto}
+}
+@media (max-width:640px){
+  .spot{padding-top:calc(72px + 18px)}
+  .spot .eyebrow{font-size:12px;margin-bottom:10px}
+  .spot h1{font-size:28px}
+  .spot .level-line{margin-top:10px;border-radius:14px}
+  .spot .level-line span{display:block}
+  .spot .level-line .lv-sep{display:none}
+  .spot-video{margin:0 -8px}
+  .spot .cta-row{flex-direction:column;align-items:stretch;margin-top:20px}
+  .spot .btn{max-width:none}
+}
+"""
+
+DEEP_JS = """<script>
+/* персональная страница: открыли другой ролик в лайтбоксе — ролик наверху останавливаем (перезагрузкой iframe) */
+(function(){
+  var f = document.getElementById('spot-frame');
+  if (!f) return;
+  document.addEventListener('click', function(e){
+    if (e.target.closest && e.target.closest('[data-video]')) f.src = f.src;
+  }, true);
+})();
+</script>
+"""
+
+
+def sub_once(pattern, repl, src, what):
+    """Замена ровно одного вхождения; 0 или 2+ — стоп: шаблон index.html поменялся, страницу молча не портим."""
+    out, n = re.subn(pattern, lambda m: repl, src, flags=re.S)
+    if n != 1:
+        raise SystemExit(f"deep_page: «{what}» — ожидал 1 вхождение, нашёл {n}")
+    return out
+
+
+def og_image(key):
+    """Персональная карточка превью 1200×630 (assets/og/<ключ>.jpg, build_og.py) или None, если её нет."""
+    p = HERE / "assets" / "og" / f"{key}.jpg"
+    if not p.exists():
+        return None
+    return f"{BASE_URL}/assets/og/{key}.jpg?v={int(p.stat().st_mtime)}"
+
+
+def deep_page(main_src, cohort, item, kmap, total):
+    key = key_of(cohort, item)
+    name = html.escape(item["name"])
+    quote = html.escape(item["quote"])
+    grad = cohort["graduation"]
+    embed = html.escape(kmap[key])
+    url = f"{BASE_URL}/{key}/"
+    title = f"Отзыв: {name} о программе «{PROGRAM}» | Iakuban Coaching Academy"
+    og_title = f"{name}: видеоотзыв о программе «{PROGRAM}»"
+    desc = (f"«{quote}» Видеоотзыв записан на выпускном {date_ru(grad)} года. "
+            f"На странице ещё {total - 1} {plural(total - 1, 'видеоотзыв', 'видеоотзыва', 'видеоотзывов')} выпускников.")
+    og_desc = f"«{quote}»"
+    img = og_image(key)
+
+    s = main_src
+    # canonical остаётся на главную; сама страница в индекс не идёт
+    s = sub_once(r'(<link rel="canonical" href="[^"]*">)',
+                 f'<link rel="canonical" href="{PAGE_URL}">\n<meta name="robots" content="noindex,follow">', s, "canonical")
+    s = sub_once(r"<title>[^<]*</title>", f"<title>{title}</title>", s, "title")
+    s = sub_once(r'<meta name="description" content="[^"]*">', f'<meta name="description" content="{desc}">', s, "description")
+    s = sub_once(r'<meta property="og:title" content="[^"]*">', f'<meta property="og:title" content="{og_title}">', s, "og:title")
+    s = sub_once(r'<meta property="og:description" content="[^"]*">', f'<meta property="og:description" content="{og_desc}">', s, "og:description")
+    s = sub_once(r'<meta property="og:type" content="[^"]*">', '<meta property="og:type" content="video.other">', s, "og:type")
+    s = sub_once(r'<meta property="og:url" content="[^"]*">', f'<meta property="og:url" content="{url}">', s, "og:url")
+    s = sub_once(r'<meta name="twitter:title" content="[^"]*">', f'<meta name="twitter:title" content="{og_title}">', s, "twitter:title")
+    if img:
+        s = sub_once(r'<meta property="og:image" content="[^"]*">', f'<meta property="og:image" content="{img}">', s, "og:image")
+        s = sub_once(r'<meta name="twitter:image" content="[^"]*">', f'<meta name="twitter:image" content="{img}">', s, "twitter:image")
+    # JSON-LD главной (CollectionPage на 72 ролика) на noindex-копиях не нужен
+    s = sub_once(r"<!-- JSONLD:START -->.*?<!-- JSONLD:END -->", "<!-- JSONLD:START -->\n    <!-- JSONLD:END -->", s, "JSON-LD")
+    s = s.replace("</style>", DEEP_CSS + "</style>", 1)
+
+    m = re.search(r'<section class="hero">.*?</section>', s, re.S)
+    if not m:
+        raise SystemExit("deep_page: не нашёл <section class=\"hero\">")
+    consult = re.search(r'<a class="btn btn-primary" href="([^"]+)"', m.group(0))
+    if not consult:
+        raise SystemExit("deep_page: в hero нет кнопки «Получить консультацию»")
+    spot = (
+        f'<section class="spot" aria-labelledby="spot-title">\n'
+        f'  <div class="wrap-wide spot-in">\n'
+        f'    <div class="spot-head">\n'
+        f'      <p class="eyebrow">Видеоотзыв выпускника</p>\n'
+        f'      <h1 id="spot-title">{name}</h1>\n'
+        f'      <p class="level-line">{LEVEL_LINE}</p>\n'
+        f'    </div>\n'
+        f'    <div class="spot-video">\n'
+        f'      <iframe id="spot-frame" src="{embed}" title="Видеоотзыв: {name}" '
+        f'allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>\n'
+        f'    </div>\n'
+        f'    <div class="spot-body">\n'
+        f'      <blockquote class="spot-quote">«{quote}»</blockquote>\n'
+        f'      <div class="cta-row">\n'
+        f'        <a class="btn btn-primary" href="{LANDING_URL}">О программе обучения →</a>\n'
+        f'        <a class="btn btn-ghost-dark" href="{consult.group(1)}" target="_blank" rel="noopener">Получить консультацию</a>\n'
+        f'      </div>\n'
+        f'      <p class="spot-more"><a href="{key}/#people-title">Все {total} '
+        f'{plural(total, "видеоотзыв", "видеоотзыва", "видеоотзывов")} выпускников ↓</a></p>\n'
+        f'    </div>\n'
+        f'  </div>\n'
+        f'</section>'
+    )
+    s = s[:m.start()] + spot + s[m.end():]
+    s = sub_once(r"</body>", DEEP_JS + "</body>", s, "</body>")
+    return s
+
+
+def build_deep_pages(main_src, ordered, kmap, total):
+    """Пишет <ключ>/index.html для каждой публичной карточки и сносит папки тех, кого на стене больше нет."""
+    keys = set()
+    no_og = []
+    for c, it in ordered:
+        key = key_of(c, it)
+        keys.add(key)
+        d = HERE / key
+        d.mkdir(exist_ok=True)
+        page = deep_page(main_src, c, it, kmap, total)
+        f = d / "index.html"
+        if not f.exists() or f.read_text(encoding="utf-8") != page:
+            f.write_text(page, encoding="utf-8")
+        if not og_image(key):
+            no_og.append(key)
+    removed = []
+    for d in HERE.iterdir():
+        if d.is_dir() and DEEP_DIR_RE.match(d.name) and d.name not in keys:
+            for x in d.iterdir():
+                x.unlink()
+            d.rmdir()
+            removed.append(d.name)
+    return len(keys), no_og, removed
+
+
 def main():
     global COACH_BY_KEY, COACH_BY_NAME
     COACH_BY_KEY, COACH_BY_NAME = load_coaches()
@@ -426,6 +596,11 @@ def main():
     src = re.sub(r"\d+ видеоистори", f"{total} видеоистори", src)  # meta/og description — живое число
     src = re.sub(r"\d+ видео выпускников", f"{total} видео выпускников", src)  # <title>
     INDEX.write_text(src, encoding="utf-8")
+
+    if MEDIA_MODE == "kinescope":
+        n_deep, no_og, removed = build_deep_pages(src, ordered, kmap, total)
+        print(f"персональные страницы: {n_deep}" + (f", удалено папок: {removed}" if removed else "")
+              + (f"; ⚠️ нет assets/og/ для {len(no_og)} (превью будет общее) — python3 build_og.py" if no_og else ""))
 
     n_coach_wall = sum(1 for c, it in ordered if coach_slug(key_of(c, it), it["name"]))
     n_coach_cases = sum(1 for cs in cases if coach_slug(cs.get("key") or "", cs["name"]))
